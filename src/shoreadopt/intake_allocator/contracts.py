@@ -14,6 +14,12 @@ class IntakeTrial:
 
     @classmethod
     def parse(cls, row):
+        row = dict(row)
+        # ``renewal_period`` is the explicit renewal-period coordinate; ``period`` is the
+        # short canonical key used in published sheets. Either keeps the bucket stable
+        # across circuit-breaker rounds (which only rotate ``epoch``).
+        if 'period' not in row and 'renewal_period' in row:
+            row['period'] = row.pop('renewal_period')
         unknown = row.keys() - {'ref', 'lane', 'weight', 'starts', 'ends'} - FIELDS.keys()
         if unknown:
             raise ContractError('unknown_policy_field', min(unknown))
@@ -40,6 +46,7 @@ FIELDS = {
     'experiment': key,
     'salt': key,
     'epoch': key,
+    'period': key,
     'traffic': lambda value, name: integer(value, name, 0, 10_000),
     'variant': key,
     'control': key,

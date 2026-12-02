@@ -3,6 +3,10 @@ from dataclasses import dataclass
 from ..schema import ContractError, active, boolean, choices, instant, integer, key, number, phrase, strings, temporal, text
 
 
+def location_tags(value, name):
+    return strings(value, name, lambda item, label: key(item, label))
+
+
 @dataclass(frozen=True, slots=True)
 class SaturationLimit:
     ref: str
@@ -14,6 +18,10 @@ class SaturationLimit:
 
     @classmethod
     def parse(cls, row):
+        row = dict(row)
+        for alias in ('neighbor_locations', 'peer_locations', 'adjacent_locations', 'neighbor_districts'):
+            if 'neighbors' not in row and alias in row:
+                row['neighbors'] = row.pop(alias)
         unknown = row.keys() - {'ref', 'lane', 'weight', 'starts', 'ends'} - FIELDS.keys()
         if unknown:
             raise ContractError('unknown_policy_field', min(unknown))
@@ -40,6 +48,7 @@ FIELDS = {
     'minimum': lambda value, name: integer(value, name, 1, 86_400),
     'error_cap': lambda value, name: number(value, name, 0, 1),
     'max_elapsed': lambda value, name: integer(value, name, 1, 86_400),
+    'neighbors': location_tags,
 }
 
 REQUIRED = frozenset(('minimum', 'error_cap', 'max_elapsed'))

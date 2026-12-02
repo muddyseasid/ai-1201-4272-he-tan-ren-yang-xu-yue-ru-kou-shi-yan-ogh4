@@ -26,9 +26,10 @@ CREATE TABLE IF NOT EXISTS withdrawals (
 CREATE TABLE IF NOT EXISTS commands (command_id TEXT PRIMARY KEY, digest TEXT NOT NULL, receipt TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS lookups (
     id INTEGER PRIMARY KEY, actor TEXT NOT NULL, revision INTEGER NOT NULL, thread TEXT,
-    clue TEXT, scope TEXT NOT NULL, search_at INTEGER NOT NULL, count INTEGER NOT NULL,
+    clue TEXT, scope TEXT NOT NULL, location TEXT, search_at INTEGER NOT NULL, count INTEGER NOT NULL,
     experiment TEXT, arm TEXT, outcome_epoch TEXT);
 CREATE INDEX IF NOT EXISTS conversation_latest ON lookups(actor, thread, id DESC);
+CREATE INDEX IF NOT EXISTS lookup_dimensions ON lookups(experiment, arm, outcome_epoch, scope, location);
 CREATE TABLE IF NOT EXISTS feedback (
     exposure INTEGER NOT NULL REFERENCES lookups(id), event TEXT NOT NULL,
     success INTEGER NOT NULL, elapsed INTEGER NOT NULL, recorded INTEGER NOT NULL,
@@ -45,6 +46,15 @@ class StewardshipRegister:
         with closing(self.connect()) as db:
             db.execute('PRAGMA journal_mode=WAL')
             db.executescript(DDL)
+            self.migrate(db)
+
+    @staticmethod
+    def migrate(db):
+        columns = {row['name'] for row in db.execute('PRAGMA table_info(lookups)')}
+        if 'location' not in columns:
+            db.execute('ALTER TABLE lookups ADD COLUMN location TEXT')
+        db.execute('CREATE INDEX IF NOT EXISTS lookup_dimensions '
+                   'ON lookups(experiment, arm, outcome_epoch, scope, location)')
 
     def connect(self):
         db = sqlite3.connect(self.filename, timeout=6, isolation_level=None)
@@ -145,15 +155,45 @@ class StewardshipRegister:
                  sum(1-f.success) AS faults, sum(f.elapsed) AS elapsed FROM feedback f
                  JOIN lookups l ON l.id=f.exposure WHERE f.recorded<=? AND f.recorded>?-86400
                  GROUP BY l.experiment,l.arm,l.outcome_epoch''', (at, at))
-        return {(r['experiment'], r['arm'], r['outcome_epoch']): dict(r) for r in measurements}
+        board = {(r['experiment'], r['arm'], r['outcome_epoch']): dict(r) for r in measurements}
+        # Dimensioned receipts: business domain (scope) and district (location_code).
+        # The legacy 3-tuple stays the pooled view; enriched keys let a domain or
+        # district keep its own congestion instead of inheriting neighbours'.
+        dimensions = db.execute('''SELECT l.experiment,l.arm,l.outcome_epoch,l.scope,l.location,
+                 count(*) AS measured, sum(1-f.success) AS faults, sum(f.elapsed) AS elapsed
+                 FROM feedback f JOIN lookups l ON l.id=f.exposure
+                 WHERE f.recorded<=? AND f.recorded>?-86400
+                 GROUP BY l.experiment,l.arm,l.outcome_epoch,l.scope,l.location''', (at, at))
+
+        def add_aggregate(target, key, row):
+            slot = target.get(key)
+            piece = {'measured': row['measured'] or 0, 'faults': row['faults'] or 0,
+                     'elapsed': row['elapsed'] or 0}
+            if slot is None:
+                target[key] = piece
+            else:
+                slot['measured'] += piece['measured']
+                slot['faults'] += piece['faults']
+                slot['elapsed'] += piece['elapsed']
+
+        for row in dimensions:
+            watched = (row['experiment'], row['arm'], row['outcome_epoch'])
+            # Domain slice (aggregated across the domain's districts) as a 4-tuple and
+            # the district slice as a 5-tuple. District-only cross-domain aggregation is
+            # derived by the saturation board from the 5-tuples, so 4-tuples keep their
+            # unambiguous "business domain" meaning.
+            add_aggregate(board, (*watched, row['scope']), row)
+            if row['location']:
+                add_aggregate(board, (*watched, row['scope'], row['location']), row)
+        return board
 
     @staticmethod
     def record_lookup(db, demand, revision, clue, results, allocation):
         experiment, arm, epoch = allocation or (None, None, None)
-        cursor = db.execute('''INSERT INTO lookups(actor, revision, thread, clue, scope, search_at, count,
-                                                   experiment, arm, outcome_epoch) VALUES (?,?,?,?,?,?,?,?,?,?)''',
+        cursor = db.execute('''INSERT INTO lookups(actor, revision, thread, clue, scope, location, search_at, count,
+                                                   experiment, arm, outcome_epoch) VALUES (?,?,?,?,?,?,?,?,?,?,?)''',
                             (demand.actor, revision, demand.thread, clue if demand.thread else None, demand.scope,
-                             demand.at, results, experiment, arm, epoch))
+                             getattr(demand, 'location', None), demand.at, results, experiment, arm, epoch))
         return cursor.lastrowid
 
     @staticmethod

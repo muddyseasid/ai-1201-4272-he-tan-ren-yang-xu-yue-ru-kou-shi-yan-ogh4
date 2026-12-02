@@ -24,3 +24,15 @@
 | TRAP-26 | 两个调用方不能用同一旧版本各自推进发布。 | `src/shoreadopt/desk.py` | `tests/test_release_lifecycle.py::TestReleaseLifecycle::test_stale_revision_does_not_publish` |
 | TRAP-14 | 同一批内重复业务键被一并隔离。 | `src/shoreadopt/shore_terms/service.py` | `tests/test_shore_terms.py::TestBusinessRules::test_reject_duplicate_references` |
 | TRAP-23 | 档期结束端点不能排入新任务。 | `src/shoreadopt/renewal_windows/decisions.py` | `tests/test_renewal_windows.py::TestBusinessRules::test_exclusive_end` |
+
+## 新一轮规则回归（续约期分桶 / 分域熔断 / 邻区回执 / 跨域占用）
+
+| 业务边界 | 处理位置 | 回归测试 |
+|---|---|---|
+| 轮换熔断轮次（`epoch`）后，同一续约期组织仍落在原分桶；`period` 或 `renew_at` 是稳定坐标。 | `src/shoreadopt/intake_allocator/decisions.py::subject` `renewal_period` | `tests/test_frontier_rules.py::TestRenewalPeriodBucketStability` |
+| 邻区回执只补 `minimum` 样本底限；失败率与耗时仍只按本区窗口判定，邻区拥塞不串入。 | `src/shoreadopt/review_saturation/decisions.py::FeedbackBoard` `evaluate_health` | `tests/test_frontier_rules.py::TestNeighborReceiptBorrowing` |
+| 业务域失败率超限只熔断该域试验；健康域查询照常分入 `variant` 并保留试点渠道；`domain_circuits` 输出分域摘要。 | `src/shoreadopt/review_saturation/decisions.py::domain_health_summary` | `tests/test_frontier_rules.py::TestBusinessDomainCircuitIsolation` |
+| 跨业务域的并发活动占用同一组织时同样拦住试点；只改 `arm`，`experiment.bucket` 原分桶值保留。 | `src/shoreadopt/campaign_occupancy/decisions.py::evaluate_mutex` | `tests/test_frontier_rules.py::TestCrossDomainOrganizationOccupancy` |
+| 台账端到端：片区/业务域维度回执落库（`lookups.location`、`journal.measured` 多维键），并串联借样、分域熔断、新一轮桶稳定与跨域占用。 | `src/shoreadopt/journal.py` `src/shoreadopt/schema.py` | `tests/test_frontier_rules.py::TestFrontierJournalLifecycle` |
+
+新维度的输入约定：请求可选顶层 `location` 或 `facts.location_code`；回执窗口键兼容 `(experiment, arm, epoch)`、`(..., domain)` 与 `(..., domain, location)` 三种元组形状，旧三键帧与既有重放脚本保持不变。

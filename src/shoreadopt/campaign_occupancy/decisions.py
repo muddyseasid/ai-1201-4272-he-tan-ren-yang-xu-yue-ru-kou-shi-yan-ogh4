@@ -1,6 +1,10 @@
-from ..schema import key, strings
+from ..schema import active, key, strings
 from ..schema import number
 from .contracts import applicable
+
+
+def organization_of(frame):
+    return frame.demand.renewal_facts.get('agreement')
 
 
 def evaluate_mutex(frame, policies):
@@ -9,18 +13,51 @@ def evaluate_mutex(frame, policies):
         return
     rules = applicable(frame, policies)
     taken = set(strings(frame.demand.renewal_facts.get('campaigns', []), 'campaigns', key))
+    organization = organization_of(frame)
     conflicts = []
+    cross_domain = []
+    organization_hits = []
+
+    def note(lock, why, cross=False):
+        namespace = lock.values['namespace']
+        conflicts.append(namespace)
+        if cross and lock.lane not in ('global', frame.demand.scope):
+            cross_domain.append(namespace)
+            organization_hits.append({'namespace': namespace, 'lane': lock.lane, 'reason': why})
+
+    # Same-domain (and global) leases: campaign tags carried by the renewal request
+    # and principals explicitly reserved by the lease.
     for lock in rules:
         ns = lock.values['namespace']
         external = lock.values['flag']
         reserved = lock.values['reserved']
         if ns in taken or external in taken or frame.demand.actor in reserved:
-            conflicts.append(ns)
+            note(lock, 'campaign_tag_or_reserved_actor')
+
+    # Cross-domain occupancy: a concurrent activity in another business domain can
+    # still occupy the same organisation. Every active lease (any lane) that reserves
+    # this organisation or matches one of its concurrent campaign tags blocks the
+    # pilot. The allocator bucket in ``assignment`` is deliberately left untouched.
+    for lock in policies:
+        if not active(lock, frame.demand.at):
+            continue
+        reserved = set(lock.values['reserved'])
+        cross_lane = lock.lane not in ('global', frame.demand.scope)
+        if organization is not None and organization in reserved:
+            note(lock, 'reserved_organization', cross=cross_lane)
+        elif lock.values['namespace'] in taken or lock.values['flag'] in taken:
+            note(lock, 'concurrent_campaign_tag', cross=cross_lane)
+
     if conflicts:
         assignment['arm'] = assignment['control']
         assignment['reason'] = 'conflicting_campaign'
         frame.intake_trace['blocked_namespaces'] = sorted(set(conflicts))
         frame.renewal_blocks['conflicting_campaign'] += 1
+        if cross_domain:
+            frame.intake_trace['cross_domain_occupancy'] = sorted(
+                (hit for hit in organization_hits if hit['namespace'] in set(cross_domain)),
+                key=lambda item: (item['lane'], item['namespace']))
+            frame.renewal_blocks['cross_domain_occupancy'] += 1
 
 
 

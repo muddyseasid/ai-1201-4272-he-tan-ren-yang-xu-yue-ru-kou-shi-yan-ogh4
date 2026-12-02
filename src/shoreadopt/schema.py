@@ -99,10 +99,11 @@ class RenewalInquiry:
     limit: int
     renewal_facts: dict
     thread: str | None
+    location: str | None = None
 
     @classmethod
     def parse(cls, raw, actor=None):
-        unknown = raw.keys() - {'query', 'at', 'actor', 'scope', 'limit', 'facts', 'thread'}
+        unknown = raw.keys() - {'query', 'at', 'actor', 'scope', 'limit', 'facts', 'thread', 'location'}
         if unknown:
             raise ContractError('unknown_request_field', min(unknown))
         renewal_facts = raw.get('facts', {})
@@ -111,14 +112,21 @@ class RenewalInquiry:
         claimed_actor = raw.get('actor', actor or 'operator')
         if actor is not None and claimed_actor != actor:
             raise ContractError('actor_mismatch', 'the request actor is determined by the gateway')
+        checked_facts = validate_request_filters(renewal_facts)
+        location = raw.get('location')
+        if location is None:
+            location = checked_facts.get('location_code') or checked_facts.get('location')
+        else:
+            location = key(location, 'location')
         return cls(
             text(raw.get('query'), 'query', 480),
             instant(raw.get('at', int(time.time())), 'at'),
             key(claimed_actor, 'actor'),
             key(raw.get('scope', 'desk'), 'scope'),
             integer(raw.get('limit', 5), 'limit', 1, 20),
-            validate_request_filters(renewal_facts),
+            checked_facts,
             key(raw['thread'], 'thread') if raw.get('thread') is not None else None,
+            location,
         )
 
 
@@ -194,6 +202,10 @@ def validate_request_filters(submitted):
     if 'agreement' in submitted:
         agreement = submitted['agreement']
         checked['agreement'] = text(agreement, 'agreement', 120)
+    if 'location_code' in submitted:
+        checked['location_code'] = key(submitted['location_code'], 'location_code')
+    if 'location' in submitted:
+        checked['location'] = key(submitted['location'], 'location')
     if 'renew_at' in submitted:
         renew_at = submitted['renew_at']
         checked['renew_at'] = instant(renew_at, 'renew_at')

@@ -23,16 +23,33 @@ def evaluate_allocation(frame, policies):
     values = rule.values
     demand = frame.demand
     external_id = key(demand.renewal_facts.get('agreement', demand.thread or demand.actor), 'agreement')
-    part = panel_partition(subject(demand, external_id, values))
+    period = renewal_period(demand, values)
+    part = panel_partition(subject(demand, external_id, values, period))
     assigned = values['variant'] if part < values['traffic'] else values['control']
     if assigned == values['control']:
         frame.renewal_blocks['renewal_holdout'] += 1
     frame.intake_trace['experiment'] = {'name': values['experiment'], 'arm': assigned, 'epoch': values['epoch'],
-                                   'bucket': part, 'control': values['control'], 'variant': values['variant']}
+                                   'period': period, 'bucket': part,
+                                   'control': values['control'], 'variant': values['variant']}
 
 
-def subject(demand, external_id, values):
-    return (values['salt'], values['epoch'], demand.scope, external_id)
+def renewal_period(demand, values):
+    # The renewal period outlives circuit-breaker rounds: epoch identifies the
+    # receipt round (and stale-feedback isolation), while the bucket must stay
+    # with the organisation's current renewal period.
+    explicit = values.get('period')
+    if explicit:
+        return explicit
+    renew_at = demand.renewal_facts.get('renew_at')
+    if renew_at is not None:
+        return f'renew-at:{renew_at}'
+    return demand.thread or demand.actor
+
+
+def subject(demand, external_id, values, period=None):
+    period = period or renewal_period(demand, values)
+    return (values['salt'], period, demand.scope, external_id)
+
 
 def check_contact_volume(record, minimum):
     measured = record.renewal_facts.get('contact_volume')
